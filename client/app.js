@@ -88,6 +88,7 @@ const itemsText = items => Array.isArray(items)
 const fmtWhen = iso => new Date(iso).toLocaleString('en-IN', { weekday: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
 
 let lastCall = null;
+let lastLiveError = null;
 function onTool(m) {
   if (m.phase === 'call') { lastCall = m; return; }          // calls stay in the log; results are the story
   const r = m.result || {};
@@ -243,13 +244,20 @@ function onEvent(m) {
       break;
     case 'status':
       if (m.state === 'live') {
+        lastLiveError = null;
         setStatus('live', m.resumed ? 'Live · resumed' : 'Live');
         if (m.resumed) {
           moment({ color: 'green', tag: 'Session', title: 'Resumed with the saved handle', detail: 'New connection, same conversation. Nothing forgotten.' });
           sys('Same conversation, resumed', 'good');
         }
       }
-      if (m.state === 'live_reconnecting') setStatus('reconnecting', 'Reconnecting');
+      if (m.state === 'live_reconnecting') {
+        setStatus('reconnecting', 'Connecting to Gemini');
+        if (m.error && m.error !== lastLiveError) {
+          lastLiveError = m.error;
+          moment({ color: 'red', tag: 'Gemini connection', title: "Can't open the Live session", detail: m.error });
+        }
+      }
       if (m.state === 'live_failed') $('fallbackBanner').classList.remove('hidden');
       break;
     case 'event':

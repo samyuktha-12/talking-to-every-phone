@@ -100,3 +100,36 @@ def test_barge_in_flush(client):
             ws.send_bytes(f)
         seen = read_until(ws, lambda e: e["type"] == "flush")
         assert seen[-1]["type"] == "flush"
+
+
+def test_live_failure_reason_reaches_phone(monkeypatch):
+    """A rejected key or model must show a readable reason, not just 'Reconnecting'."""
+    os.environ.pop("RELAY_FAKE_LIVE", None)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    import relay.main as m
+    importlib.reload(m)
+    with TestClient(m.app).websocket_connect("/ws") as ws:
+        ws.send_text(json.dumps({"type": "hello", "session_id": "nokey", "codec": "pcm"}))
+        json.loads(ws.receive_text())
+        seen = read_until(ws, lambda e: e["type"] == "status" and e.get("error"))
+        assert "GEMINI_API_KEY is not set" in seen[-1]["error"]
+
+
+def test_explain_error_model_fallback():
+    from relay.live import explain_error
+    msg, model_problem = explain_error(Exception("models/gemini-x is not found for API version v1beta"))
+    assert model_problem
+    msg, model_problem = explain_error(Exception("server rejected WebSocket connection: HTTP 404"))
+    assert model_problem, msg
+    msg, model_problem = explain_error(Exception("API key not valid. Please pass a valid API key."))
+    assert "API key" in msg and not model_problem
+
+
+def test_connector_walks_candidates():
+    from relay.live import LIVE_CANDIDATES, GenaiConnector
+    c = GenaiConnector()
+    seen = [c.candidate]
+    while c.next_model():
+        seen.append(c.candidate)
+    assert seen == LIVE_CANDIDATES and len(seen) >= 4

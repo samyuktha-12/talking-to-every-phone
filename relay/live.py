@@ -29,6 +29,30 @@ from .opus import OpusDecoder, OpusEncoder
 log = logging.getLogger("relay.live")
 
 LIVE_MODEL = os.environ.get("GEMINI_LIVE_MODEL", "gemini-3.8-live")
+# If the first model is rejected (not found / not available to this key), try the next one.
+LIVE_MODELS = [m.strip() for m in os.environ.get("GEMINI_LIVE_MODELS", f"{LIVE_MODEL},gemini-4-live").split(",") if m.strip()]
+LIVE_MODELS = list(dict.fromkeys(LIVE_MODELS))
+# Some Live models are served on v1alpha rather than the SDK's default; try both before giving up.
+API_VERSIONS = [v.strip() for v in os.environ.get("GEMINI_API_VERSIONS", "default,v1alpha").split(",") if v.strip()]
+LIVE_CANDIDATES = [(m, v) for v in API_VERSIONS for m in LIVE_MODELS]
+
+
+def explain_error(e: Exception) -> tuple[str, bool]:
+    """Turn a Live API failure into one human sentence. Returns (message, model_problem)."""
+    raw = f"{type(e).__name__}: {e}"
+    low = raw.lower()
+    if "missing key" in low or "no api key" in low:
+        return "GEMINI_API_KEY is not set in the terminal that runs the relay.", False
+    if "api key" in low or "api_key" in low or "permission" in low or "unauthenticated" in low or "401" in low or "403" in low:
+        return "API key rejected. Check GEMINI_API_KEY (aistudio.google.com/apikey).", False
+    if ("not found" in low or "not supported" in low or "unknown model" in low or "is not available" in low
+            or "1008" in low or "http 404" in low or " 404" in low):
+        return "Gemini doesn't know this model on this API version (HTTP 404).", True
+    if "quota" in low or "429" in low or "resource_exhausted" in low or "rate" in low:
+        return "Quota or rate limit hit. Wait a minute or enable billing on the key's project.", False
+    if "getaddrinfo" in low or "name resolution" in low or "connection refused" in low or "timed out" in low or "ssl" in low:
+        return f"Can't reach Gemini from this network ({raw[:120]}).", False
+    return raw[:220], False
 SILENCE_MS = int(os.environ.get("VAD_SILENCE_MS", "800"))     # Tamil speakers pause mid-sentence
 START_SENS = os.environ.get("VAD_START", "HIGH")               # HIGH = easy barge-in on stage
 END_SENS = os.environ.get("VAD_END", "LOW")                    # LOW = don't cut her off early
@@ -65,14 +89,44 @@ def build_config(handle: str | None) -> types.LiveConnectConfig:
 
 
 class GenaiConnector:
-    """Real Gemini Live API. Uses GEMINI_API_KEY, or Vertex via GOOGLE_GENAI_USE_VERTEXAI=true."""
+    """Real Gemini Live API. Uses GEMINI_API_KEY, or Vertex via GOOGLE_GENAI_USE_VERTEXAI=true.
+
+    Walks LIVE_CANDIDATES (model x API version) when Gemini says the model isn't there,
+    and sticks with the first one that works.
+    """
 
     def __init__(self):
-        from google import genai
-        self.client = genai.Client()
+        self.clients: dict = {}
+        self.i = 0
+
+    @property
+    def candidate(self) -> tuple[str, str]:
+        return LIVE_CANDIDATES[self.i % len(LIVE_CANDIDATES)]
+
+    @property
+    def model(self) -> str:
+        m, v = self.candidate
+        return m if v == "default" else f"{m} ({v})"
+
+    def next_model(self) -> str | None:
+        if self.i + 1 < len(LIVE_CANDIDATES):
+            self.i += 1
+            return self.model
+        return None
+
+    def _client(self, version: str):
+        if version not in self.clients:
+            if not (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+                    or os.environ.get("GOOGLE_GENAI_USE_VERTEXAI")):
+                raise RuntimeError("Missing key: GEMINI_API_KEY is not set")
+            from google import genai
+            self.clients[version] = (genai.Client() if version == "default"
+                                     else genai.Client(http_options={"api_version": version}))
+        return self.clients[version]
 
     def connect(self, config):
-        return self.client.aio.live.connect(model=LIVE_MODEL, config=config)
+        model, version = self.candidate
+        return self._client(version).aio.live.connect(model=model, config=config)
 
 
 class LiveBridge:
@@ -172,8 +226,17 @@ class LiveBridge:
                     if self.closed:
                         break
                     failures += 1
+                    reason, model_problem = explain_error(e)
+                    log.warning("Live connection failed: %r", e)
                     await self.log(f"Live connection error ({type(e).__name__}: {e}); retry {failures}")
-                    await self.send_json({"type": "status", "state": "live_reconnecting", "failures": failures})
+                    if model_problem and hasattr(self.connector, "next_model"):
+                        nxt = self.connector.next_model()
+                        if nxt:
+                            await self.log(f"switching Live model to {nxt}")
+                            reason += f" Trying {nxt}."
+                            failures = 0
+                    await self.send_json({"type": "status", "state": "live_reconnecting", "failures": failures,
+                                          "error": reason})
                     if failures >= 3:
                         await self.send_json({"type": "status", "state": "live_failed",
                                               "hint": "step down to fallback"})
@@ -189,8 +252,9 @@ class LiveBridge:
         async with self.connector.connect(build_config(handle)) as session:
             self.session = session
             await self.send_json({"type": "status", "state": "live", "resumed": bool(handle)})
+            model = getattr(self.connector, "model", LIVE_MODEL)
             await self.log(("resumed session with saved handle " + handle[:10] + "...") if handle
-                           else f"new Live session ({LIVE_MODEL})")
+                           else f"new Live session ({model})")
             await self._drain_pending(session)
             try:
                 while not self.closed:

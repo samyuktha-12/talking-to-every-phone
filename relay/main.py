@@ -27,7 +27,7 @@ from pydantic import BaseModel
 from tools.orders import _public
 from tools.store import get_store
 
-from .live import LIVE_MODEL, LiveBridge, make_connector
+from .live import LIVE_MODEL, LIVE_MODELS, LiveBridge, make_connector
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("relay")
@@ -41,7 +41,9 @@ connector = make_connector()
 
 @app.get("/healthz")
 def healthz():
-    return {"ok": True, "model": LIVE_MODEL, "fake": os.environ.get("RELAY_FAKE_LIVE") == "1",
+    return {"ok": True, "model": getattr(connector, "model", LIVE_MODEL), "models": LIVE_MODELS,
+            "api_key_set": bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")),
+            "fake": os.environ.get("RELAY_FAKE_LIVE") == "1",
             "store": os.environ.get("STORE", "memory")}
 
 
@@ -64,7 +66,8 @@ async def ws_endpoint(ws: WebSocket):
     codec = "opus" if hello.get("codec") == "opus" else "pcm"
     log.info("phone connected sid=%s codec=%s", sid[:8], codec)
     bridge = LiveBridge(ws, sid, codec, connector)
-    await bridge.send_json({"type": "hello_ack", "session_id": sid, "codec": codec, "model": LIVE_MODEL})
+    await bridge.send_json({"type": "hello_ack", "session_id": sid, "codec": codec,
+                            "model": getattr(connector, "model", LIVE_MODEL)})
     try:
         await bridge.run()
     finally:

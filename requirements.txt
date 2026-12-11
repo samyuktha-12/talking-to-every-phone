@@ -1,0 +1,10 @@
+google-genai==3.9.0
+fastapi==0.167.0
+uvicorn[standard]==0.54.0
+av==19.0.2
+numpy==2.5.3
+pydantic==2.13.5
+google-cloud-firestore==2.34.3
+# tests
+pytest==9.1.1
+httpx==0.29.0

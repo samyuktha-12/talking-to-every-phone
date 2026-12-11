@@ -1,0 +1,7 @@
+.env
+.venv
+__pycache__
+.pytest_cache
+*.jsonl
+!evals/tanglish/cases.jsonl
+evals/tanglish/audio

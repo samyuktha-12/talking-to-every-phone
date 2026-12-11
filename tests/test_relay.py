@@ -1,0 +1,102 @@
+"""End-to-end relay tests against the fake Live session (no API key needed)."""
+import importlib
+import json
+import os
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from relay.opus import OpusDecoder, OpusEncoder
+
+
+def test_opus_roundtrip():
+    t = np.arange(24000) / 24000
+    pcm = (np.sin(2 * np.pi * 440 * t) * 8000).astype("<i2").tobytes()
+    enc = OpusEncoder()
+    packets = enc.encode(pcm) + enc.flush_partial()
+    kbps = sum(map(len, packets)) * 8 / 1000
+    assert len(packets) == 50 and kbps < 64          # vs 384 kbps of raw 24 kHz PCM
+    dec = OpusDecoder(16000)
+    out = b"".join(dec.decode(p) for p in packets)
+    assert abs(len(out) // 2 - 16000) < 400
+
+
+@pytest.fixture()
+def client():
+    os.environ["RELAY_FAKE_LIVE"] = "1"
+    import relay.main as m
+    importlib.reload(m)
+    from tools.store import MemoryStore, set_store
+    set_store(MemoryStore())
+    return TestClient(m.app)
+
+
+def speech_frames(seconds=1.0, silence=1.2):
+    frames = []
+    t = np.arange(320) / 16000
+    for i in range(int(seconds * 50)):
+        frames.append((np.sin(2 * np.pi * 300 * (t + i * 0.02)) * 9000).astype("<i2").tobytes())
+    frames += [np.zeros(320, "<i2").tobytes()] * int(silence * 50)
+    return frames
+
+
+def read_until(ws, pred, limit=400):
+    seen = []
+    for _ in range(limit):
+        m = ws.receive()
+        if m.get("text"):
+            ev = json.loads(m["text"])
+            seen.append(ev)
+            if pred(ev):
+                return seen
+        elif m.get("bytes"):
+            seen.append({"type": "_audio", "n": len(m["bytes"])})
+    raise AssertionError(f"never saw expected event; got {[e['type'] for e in seen][-20:]}")
+
+
+def test_full_turn_and_resume(client):
+    with client.websocket_connect("/ws") as ws:
+        ws.send_text(json.dumps({"type": "hello", "session_id": "test-sess", "codec": "pcm"}))
+        ack = json.loads(ws.receive_text())
+        assert ack["type"] == "hello_ack"
+        first = read_until(ws, lambda e: e["type"] == "status")
+        assert first[-1]["resumed"] is False
+        for f in speech_frames():
+            ws.send_bytes(f)
+        seen = read_until(ws, lambda e: e["type"] == "turn_complete")
+        types_ = [e["type"] for e in seen]
+        assert "_audio" in types_ and "user_text" in types_ and "bot_text" in types_
+        assert any(e["type"] == "tool" and e["phase"] == "result" and e["result"]["status"] == "confirm" for e in seen)
+    # phone reconnects with the same session id -> Live session resumes with the saved handle
+    with client.websocket_connect("/ws") as ws:
+        ws.send_text(json.dumps({"type": "hello", "session_id": "test-sess", "codec": "pcm"}))
+        json.loads(ws.receive_text())
+        st = read_until(ws, lambda e: e["type"] == "status")
+        assert st[-1]["resumed"] is True
+
+
+def test_opus_codec_path(client):
+    enc = OpusEncoder(rate=16000, bitrate=20000)
+    with client.websocket_connect("/ws") as ws:
+        ws.send_text(json.dumps({"type": "hello", "session_id": "opus-sess", "codec": "opus"}))
+        assert json.loads(ws.receive_text())["codec"] == "opus"
+        for f in speech_frames():
+            for pkt in enc.encode(f):
+                ws.send_bytes(pkt)
+        seen = read_until(ws, lambda e: e["type"] == "turn_complete")
+        audio = [e for e in seen if e["type"] == "_audio"]
+        assert audio and max(e["n"] for e in audio) < 400     # Opus packets, not raw PCM chunks
+
+
+def test_barge_in_flush(client):
+    with client.websocket_connect("/ws") as ws:
+        ws.send_text(json.dumps({"type": "hello", "session_id": "barge", "codec": "pcm"}))
+        json.loads(ws.receive_text())
+        for f in speech_frames():
+            ws.send_bytes(f)
+        read_until(ws, lambda e: e["type"] == "bot_text")
+        for f in speech_frames(seconds=0.6, silence=0):        # talk over the bot
+            ws.send_bytes(f)
+        seen = read_until(ws, lambda e: e["type"] == "flush")
+        assert seen[-1]["type"] == "flush"

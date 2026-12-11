@@ -63,7 +63,8 @@ python -m scripts.check_live
 Checks:
 
 ```bash
-pytest -q                          # 26 tests, no API key needed
+pytest -q                          # unit + integration tests, no API key needed
+pytest -m live -v -s               # against REAL Gemini (needs GEMINI_API_KEY): config, tools, clarify, idempotency, resume
 python -m evals.run_evals          # offline evals of the tool layer
 python -m evals.run_evals --model  # end to end through Gemini (needs GEMINI_API_KEY)
 python -m evals.bench ttfa-*.jsonl # after clicking "Export metrics" in the client

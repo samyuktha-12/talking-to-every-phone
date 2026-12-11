@@ -29,6 +29,19 @@ const pending = [];
 let bytesUp = 0, bytesDown = 0;
 const ttfa = new TTFAMeter();
 
+// Echo guard: on stage the bot plays through the venue speakers and the mic hears it.
+// While the bot is speaking, only frames clearly louder than the echo get through (so she can
+// still interrupt by speaking up); the rest are sent as silence so Gemini doesn't barge in on itself.
+let echoGuard = store.get('echoGuard') !== 'off';
+let echoLevel = 0.01;
+function guard(f32, rms) {
+  if (!echoGuard || !botPlaying()) return { frame: f32, voiced: true };
+  echoLevel = 0.97 * echoLevel + 0.03 * rms;               // how loud the speaker echo is right now
+  const gate = Math.max(0.04, echoLevel * 3);
+  if (rms >= gate) return { frame: f32, voiced: true };     // real voice over the echo: let it through
+  return { frame: new Float32Array(f32.length), voiced: false };
+}
+
 // ================================================================== phone UI
 function setStatus(cls, text) { const el = $('status'); el.className = 'state ' + cls; el.querySelector('span').textContent = text; }
 
@@ -189,7 +202,9 @@ function setupDecoder() {
 function onFrame(f32) {
   let sum = 0; for (let i = 0; i < f32.length; i++) sum += f32[i] * f32[i];
   const rms = Math.sqrt(sum / f32.length);
-  userSpeaking = ttfa.frame(rms, performance.now(), botPlaying()) && !muted;
+  const g = guard(f32, rms);
+  f32 = g.frame;
+  userSpeaking = ttfa.frame(g.voiced ? rms : 0, performance.now(), botPlaying()) && !muted;
   $('mic').classList.toggle('speaking', userSpeaking);
   if (muted || fallbackMode) return;
   if (codec === 'opus') {
@@ -497,6 +512,11 @@ async function drainQueue() {
 const toggleLog = () => $('drawer').classList.toggle('open');
 $('logToggle').onclick = toggleLog; $('logClose').onclick = toggleLog;
 window.addEventListener('keydown', e => { if (e.key.toLowerCase() === 'l' && document.activeElement.tagName !== 'INPUT') toggleLog(); });
+
+// ================================================================== echo guard toggle
+function showEcho() { $('echoState').textContent = echoGuard ? 'On' : 'Off'; $('echoState').classList.toggle('off', !echoGuard); }
+$('echo').onclick = () => { echoGuard = !echoGuard; store.set('echoGuard', echoGuard ? 'on' : 'off'); showEcho(); log('echo guard ' + (echoGuard ? 'on' : 'off')); };
+showEcho();
 
 // ================================================================== init
 (function init() {

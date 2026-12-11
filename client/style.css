@@ -225,3 +225,6 @@ i.b { background: var(--blue); } i.r { background: var(--red); } i.y { backgroun
 .ph { color: #DADCE0; font-weight: 400; }
 button:focus { outline: none; }
 button:focus-visible, select:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+
+.seg b { font-weight: 500; color: var(--green-ink); }
+.seg b.off { color: var(--mute); }

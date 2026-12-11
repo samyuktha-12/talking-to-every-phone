@@ -64,6 +64,19 @@ class GoAwayReconnect(Exception):
     pass
 
 
+LANGS = [c.strip() for c in os.environ.get("TRANSCRIBE_LANGS", "ta-IN,en-IN").split(",") if c.strip()]
+VOCAB = ["idli", "vada", "dosa", "poori", "pongal", "chapathi", "upma", "parotta", "naalaikku", "innaikku",
+         "kaalaila", "madhiyam", "saayangaalam", "raathiri", "mani", "advance", "seri", "aama", "vendaam",
+         "Ramesh anna", "Selvi akka", "Kumar", "Lakshmi amma", "Pollachi", "Meena"]
+_hints_ok = os.environ.get("TRANSCRIBE_HINTS", "1") == "1"
+
+
+def _transcription(hints: bool) -> types.AudioTranscriptionConfig:
+    if not hints:
+        return types.AudioTranscriptionConfig()
+    return types.AudioTranscriptionConfig(language_codes=LANGS or None, custom_vocabulary=VOCAB)
+
+
 def build_config(handle: str | None) -> types.LiveConnectConfig:
     speech = None
     if VOICE:
@@ -73,7 +86,7 @@ def build_config(handle: str | None) -> types.LiveConnectConfig:
         response_modalities=[types.Modality.AUDIO],
         system_instruction=SYSTEM_PROMPT,
         tools=[types.Tool(function_declarations=[types.FunctionDeclaration(**d) for d in DECLARATIONS])],
-        input_audio_transcription=types.AudioTranscriptionConfig(),
+        input_audio_transcription=_transcription(_hints_ok),
         output_audio_transcription=types.AudioTranscriptionConfig(),
         session_resumption=types.SessionResumptionConfig(handle=handle),
         context_window_compression=types.ContextWindowCompressionConfig(sliding_window=types.SlidingWindow()),
@@ -229,6 +242,14 @@ class LiveBridge:
                     reason, model_problem = explain_error(e)
                     log.warning("Live connection failed: %r", e)
                     await self.log(f"Live connection error ({type(e).__name__}: {e}); retry {failures}")
+                    global _hints_ok
+                    low = str(e).lower()
+                    if _hints_ok and ("language_codes" in low or "custom_vocabulary" in low or "unknown name" in low
+                                      or "invalid argument" in low or "1007" in low and "transcription" in low):
+                        _hints_ok = False             # server didn't accept transcription hints: run without them
+                        await self.log("transcription hints not accepted; continuing without them")
+                        failures = 0
+                        continue
                     switching = False
                     if model_problem and hasattr(self.connector, "next_model"):
                         nxt = self.connector.next_model()

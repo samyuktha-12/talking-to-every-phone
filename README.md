@@ -125,7 +125,7 @@ Scenario 3, switch and blur: "Kumar-ku naalaikku madhiyam, uh, fif-teen... fifty
 
 - **No audio / mic button does nothing:** use Chrome or Edge on `localhost` or HTTPS. Check the browser's mic permission.
 - **"WebCodecs not available":** the client falls back to raw PCM (works, but about 13x more upstream data). Use Chrome/Edge for Opus.
-- **Bot hears itself:** use earphones on stage; echo cancellation is on, but laptop speakers at full volume still leak.
+- **"Barge-in" fires when nobody interrupted / bot stops mid-sentence:** the mic is hearing the bot through the laptop speakers. Use earphones on stage. Without earphones, start the relay with `VAD_START=LOW` so the bot's own voice doesn't count as an interruption.
 - **`HTTP 404` / "Gemini doesn't know this model":** the model name or API version isn't available to your key. The relay now tries `gemini-3.8-live` and `gemini-4-live` on the default API and `v1alpha` automatically; run `python -m scripts.check_live` to see which one works and pin it with `GEMINI_LIVE_MODELS`.
 - **Live connection errors in the log:** check `GEMINI_API_KEY`, the model name (`/healthz` shows it), and that your key has Live API access. After 3 failures the client offers the text fallback.
 - **Model ID rejected:** Live model names change often. Check the current list at ai.google.dev/gemini-api/docs/models and set `GEMINI_LIVE_MODEL`.

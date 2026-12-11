@@ -229,12 +229,15 @@ class LiveBridge:
                     reason, model_problem = explain_error(e)
                     log.warning("Live connection failed: %r", e)
                     await self.log(f"Live connection error ({type(e).__name__}: {e}); retry {failures}")
+                    switching = False
                     if model_problem and hasattr(self.connector, "next_model"):
                         nxt = self.connector.next_model()
                         if nxt:
                             await self.log(f"switching Live model to {nxt}")
-                            reason += f" Trying {nxt}."
                             failures = 0
+                            switching = True
+                    if switching:                 # quietly try the next model; no error on screen yet
+                        continue
                     await self.send_json({"type": "status", "state": "live_reconnecting", "failures": failures,
                                           "error": reason})
                     if failures >= 3:

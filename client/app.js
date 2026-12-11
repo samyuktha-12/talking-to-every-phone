@@ -60,9 +60,9 @@ tickClock(); setInterval(tickClock, 10000);
 // Only the moments worth pointing at. The latest one is the spotlight; earlier ones form a quiet timeline.
 const TAG = { blue: 'Tool layer', red: 'Barge-in', yellow: 'Network', green: 'Orders' };
 let current = null;
-function moment({ color, tag, title, detail = '', mono = '' }) {
+function moment({ color, tag, title, detail = '', mono = '', kind = '' }) {
   if (current) pushTimeline(current);
-  current = { color, title, detail, t: new Date() };
+  current = { color, title, detail, kind, t: new Date() };
   const sp = $('spotlight');
   sp.className = 'spotlight ' + color;
   sp.querySelector('.sp-tag').textContent = tag || TAG[color] || '';
@@ -73,6 +73,7 @@ function moment({ color, tag, title, detail = '', mono = '' }) {
 }
 function pushTimeline(m) {
   const li = document.createElement('li');
+  if (m.kind) li.dataset.kind = m.kind;
   li.innerHTML = '<span class="dot"></span><div><span class="t1"></span><span class="t2"></span></div><span class="tm"></span>';
   li.querySelector('.dot').style.background = { blue: '#4285F4', red: '#EA4335', yellow: '#F9AB00', green: '#34A853' }[m.color] || '#C4C7C5';
   li.querySelector('.t1').textContent = m.title;
@@ -89,6 +90,18 @@ const fmtWhen = iso => new Date(iso).toLocaleString('en-IN', { weekday: 'short',
 
 let lastCall = null;
 let lastLiveError = null;
+// Once Gemini connects, earlier connection errors are noise: remove them from the stage.
+function clearLiveErrors() {
+  document.querySelectorAll('#timeline li[data-kind="live-error"]').forEach(li => li.remove());
+  if (current && current.kind === 'live-error') {
+    current = null;
+    const sp = $('spotlight');
+    sp.className = 'spotlight idle';
+    sp.querySelector('.sp-tag').textContent = 'Live';
+    sp.querySelector('.sp-title').textContent = 'Connected to Gemini';
+    sp.querySelector('.sp-detail').textContent = 'Go ahead, place an order.';
+  }
+}
 function onTool(m) {
   if (m.phase === 'call') { lastCall = m; return; }          // calls stay in the log; results are the story
   const r = m.result || {};
@@ -245,6 +258,7 @@ function onEvent(m) {
     case 'status':
       if (m.state === 'live') {
         lastLiveError = null;
+        clearLiveErrors();
         setStatus('live', m.resumed ? 'Live · resumed' : 'Live');
         if (m.resumed) {
           moment({ color: 'green', tag: 'Session', title: 'Resumed with the saved handle', detail: 'New connection, same conversation. Nothing forgotten.' });
@@ -255,7 +269,7 @@ function onEvent(m) {
         setStatus('reconnecting', 'Connecting to Gemini');
         if (m.error && m.error !== lastLiveError) {
           lastLiveError = m.error;
-          moment({ color: 'red', tag: 'Gemini connection', title: "Can't open the Live session", detail: m.error });
+          moment({ color: 'red', tag: 'Gemini connection', title: "Can't open the Live session", detail: m.error, kind: 'live-error' });
         }
       }
       if (m.state === 'live_failed') $('fallbackBanner').classList.remove('hidden');

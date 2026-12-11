@@ -28,7 +28,7 @@ gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$S
 
 # --timeout=3600: WebSockets are cut at the request timeout (default 5 min, max 60).
 # --session-affinity: best effort only, which is why state lives in Firestore.
-# --min-instances=1: no cold start in the middle of your talk. Set back to 0 afterwards.
+# --min-instances=1: no cold start on the first request. Set it back to 0 when idle to save cost.
 gcloud run deploy "$SERVICE" \
   --source . \
   --region "$REGION" \
@@ -43,4 +43,4 @@ gcloud run deploy "$SERVICE" \
 
 echo
 echo "Done. Open: $(gcloud run services describe "$SERVICE" --region "$REGION" --format='value(status.url)')"
-echo "After the talk: gcloud run services update $SERVICE --region $REGION --min-instances=0"
+echo "To save cost when idle: gcloud run services update $SERVICE --region $REGION --min-instances=0"

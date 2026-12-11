@@ -1,8 +1,34 @@
-# Talking to Every Phone
+<h1 align="center">Talking to Every Phone</h1>
 
-**A real-time, multilingual voice agent that works on a ₹10,000 phone over patchy 4G, built on the Gemini Live API and Cloud Run.**
+<p align="center">
+  <b>A real-time, multilingual voice agent that works on a ₹10,000 phone over patchy 4G.</b><br>
+  Built on the Gemini Live API and Cloud Run.
+</p>
 
-From the talk *"Talking to Every Phone: Voice AI for Multilingual, Low-Bandwidth Users with Gemini"* at DevFest Coimbatore 2026.
+<p align="center">
+  <img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white">
+  <img alt="Gemini Live API" src="https://img.shields.io/badge/Gemini-Live%20API-4285F4?logo=googlegemini&logoColor=white">
+  <img alt="Cloud Run" src="https://img.shields.io/badge/Google%20Cloud-Run-34A853?logo=googlecloud&logoColor=white">
+  <img alt="Firestore" src="https://img.shields.io/badge/Firestore-state-EA4335?logo=firebase&logoColor=white">
+  <img alt="Opus over WebCodecs" src="https://img.shields.io/badge/audio-Opus%20%C2%B7%20WebCodecs-F9AB00">
+</p>
+
+<p align="center">
+  <img src="docs/images/demo.gif" alt="Demo: a Tanglish order is drafted, clarified, confirmed and protected from duplicates" width="900">
+</p>
+
+<p align="center">
+  From the talk <i>"Talking to Every Phone: Voice AI for Multilingual, Low-Bandwidth Users with Gemini"</i> · DevFest Coimbatore 2026
+</p>
+
+<p align="center">
+  <a href="#run-it-locally">Run it</a> ·
+  <a href="#see-it-in-action">Screenshots</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#where-each-idea-lives">Code map</a> ·
+  <a href="#tests-and-evals">Tests</a> ·
+  <a href="#deploy-to-cloud-run">Deploy</a>
+</p>
 
 ---
 
@@ -25,6 +51,29 @@ Most voice apps assume typed English, fast networks and flagship phones. Meena h
 - **Asks instead of guessing.** "Fifty-aa, fifteen-aa?" for unclear numbers, "kaalaila-aa, saayangaalam-aa?" for unclear times.
 - **Never places an order twice.** Tool calls are idempotent, so a retry after a reconnect can't duplicate an order.
 - **Degrades gracefully.** If live voice keeps failing, it steps down to text plus one-tap confirm, then to an offline queue.
+
+## See it in action
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/normalized.png" alt="Order normalized by the tool"><br><b>Tanglish in, timestamp out.</b> Gemini passes <i>"naalaikku kaalaila seven mani"</i> as said; the tool turns it into <code>ready_at</code> and reads it back before placing.</td>
+    <td width="50%"><img src="docs/images/order-placed.png" alt="Order placed"><br><b>Placed after a clear yes.</b> "Seri" confirms the order. It's saved once and appears on the board.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/clarify.png" alt="Asks Fifty-aa, fifteen-aa?"><br><b>Asks instead of guessing.</b> An unclear quantity gets one narrow question, "Fifty-aa, fifteen-aa?", not "please repeat".</td>
+    <td><img src="docs/images/duplicate-blocked.png" alt="Duplicate blocked"><br><b>No second order.</b> "Did it go through?" makes the model retry; the idempotency key returns the stored result instead.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/network-dropped.png" alt="Network dropped"><br><b>Network drops, nothing is lost.</b> The phone keeps recording and shows how much audio it's holding.</td>
+    <td><img src="docs/images/resumed.png" alt="Resumed with saved handle"><br><b>Same conversation, resumed.</b> The relay reconnects with the saved resumption handle and replays what she said offline.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/fallback.png" alt="Fallback to text and one tap"><br><b>A fallback ladder, not an error screen.</b> If live voice keeps failing, it steps down to speech recognition on the phone, Gemini over text and a one-tap confirm.</td>
+    <td align="center"><img src="docs/images/phone.png" alt="Full-screen on a real phone" width="260"><br><b>On a real phone</b> the presenter frame disappears and the app is the whole screen.</td>
+  </tr>
+</table>
+
+The dashboard beside the phone shows what usually stays invisible: **time to first audio**, **barge-in stop time**, **uplink kbps** (Opus vs raw PCM) and **seconds buffered offline**, plus a spotlight on each key moment.
 
 ## Architecture
 

@@ -33,7 +33,7 @@ LIVE_MODEL = os.environ.get("GEMINI_LIVE_MODEL", "gemini-3.8-live")
 LIVE_MODELS = [m.strip() for m in os.environ.get("GEMINI_LIVE_MODELS", f"{LIVE_MODEL},gemini-4-live").split(",") if m.strip()]
 LIVE_MODELS = list(dict.fromkeys(LIVE_MODELS))
 # Some Live models are served on v1alpha rather than the SDK's default; try both before giving up.
-API_VERSIONS = [v.strip() for v in os.environ.get("GEMINI_API_VERSIONS", "default,v1alpha").split(",") if v.strip()]
+API_VERSIONS = [v.strip() for v in os.environ.get("GEMINI_API_VERSIONS", "v1alpha,default").split(",") if v.strip()]
 LIVE_CANDIDATES = [(m, v) for v in API_VERSIONS for m in LIVE_MODELS]
 
 

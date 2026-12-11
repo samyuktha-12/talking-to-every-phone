@@ -28,20 +28,59 @@ Most voice apps assume typed English, fast networks and flagship phones. Meena h
 
 ## Architecture
 
-```
- Phone (browser)                 Cloud Run relay                       Gemini Live API
- ─────────────────               ─────────────────────                 ────────────────
- Mic → Opus encoder  ──Opus──►   Opus → PCM 16 kHz   ──PCM / WS──►     native audio model
- Jitter buffer, player ◄─Opus─   PCM 24 kHz → Opus   ◄──────────────   VAD, barge-in,
- Flush on interrupt              Resume + GoAway                       function calling
- Buffer while offline            Runs tools server-side
-                                        │
-                                        ▼
-                                 Firestore: session handles, drafts,
-                                 orders, idempotency keys
+```mermaid
+flowchart LR
+    PHONE["📱 <b>Phone</b> · browser<br/>Mic → Opus encoder<br/>Jitter buffer · flush on barge-in<br/>Buffers audio while offline"]
+    RELAY["☁️ <b>Cloud Run relay</b><br/>Opus ↔ PCM<br/>Live loop: interrupted · resumption ·<br/>tool_call · go_away<br/>Tools run server-side"]
+    GEMINI["✨ <b>Gemini Live API</b><br/>Native audio model<br/>VAD · barge-in · function calling"]
+    FS[("🔥 <b>Firestore</b><br/>resume handles · drafts<br/>orders · idempotency keys")]
+
+    PHONE <== "Opus · ~20 kbps<br/>the slow link" ==> RELAY
+    RELAY <-- "PCM 16 kHz in · 24 kHz out<br/>inside Google's network" --> GEMINI
+    RELAY <--> FS
+
+    classDef phone fill:#E8F0FE,stroke:#4285F4,stroke-width:2px,color:#1F1F1F
+    classDef relay fill:#E6F4EA,stroke:#34A853,stroke-width:2px,color:#1F1F1F
+    classDef gem fill:#FEF7E0,stroke:#F9AB00,stroke-width:2px,color:#1F1F1F
+    classDef store fill:#FCE8E6,stroke:#EA4335,stroke-width:2px,color:#1F1F1F
+    class PHONE phone
+    class RELAY relay
+    class GEMINI gem
+    class FS store
 ```
 
-The slow link (phone ↔ relay) only ever carries Opus. Everything else happens inside Google Cloud.
+The slow link (phone ↔ relay) only ever carries Opus. Raw PCM, tool execution and state all stay inside Google Cloud.
+
+### One order, end to end
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor M as Meena
+    participant P as Phone
+    participant R as Cloud Run relay
+    participant G as Gemini Live
+    participant T as Tools + Firestore
+
+    M->>P: "Naalaikku kaalaila fifty idli, twenty vada,<br/>Ramesh anna, seven mani-ku"
+    P->>R: Opus frames (~20 kbps)
+    R->>G: PCM 16 kHz
+    G->>R: tool_call draft_order(customer "Ramesh anna",<br/>when "naalaikku kaalaila seven mani")
+    R->>T: normalize on the server
+    T-->>R: confirm · ready_at 2026-12-13T07:00+05:30
+    R->>G: tool response
+    G-->>P: "Ramesh-ku naalaikku 7 mani-ku: 50 idli, 20 vada. Correct-aa?" (audio, via relay)
+    M->>P: "Seri"
+    P->>G: "Seri" (via relay)
+    G->>R: tool_call confirm_order
+    R->>T: run once per intent key
+    T-->>R: placed
+    G-->>P: "Done! Order note pannitten." (audio, via relay)
+
+    Note over P,R: Network drops: phone keeps recording,<br/>reconnects, replays the buffer
+    Note over R,G: GoAway or drop: reconnect with the saved resumption handle
+    Note over R,T: Retry after reconnect: same intent, same key → no second order
+```
 
 ## Run it locally
 

@@ -6,8 +6,8 @@ Each case goes through the real path: WebSocket -> Cloud Run relay -> Gemini Liv
 -> Firestore. Turns are typed into the Live session (no microphone needed), so this checks
 the model, the tools, the reconnect logic and the orders board, not the mic or speakers.
 
-It places real orders (Ramesh anna, Kumar). Clear them before the talk with:
-    python -m scripts.clear_demo_data
+It places real orders (Ramesh anna, Kumar) and removes them again at the end, so the
+orders board is left exactly as it was. Pass --keep to leave them on the board.
 """
 from __future__ import annotations
 
@@ -103,6 +103,19 @@ def get(base: str, path: str) -> dict:
         return json.load(r)
 
 
+def clean_up(base: str, sid: str) -> None:
+    """Remove the orders this run placed (only check-* sessions can be removed)."""
+    req = urllib.request.Request(base + "/api/cleanup", data=json.dumps({"session_id": sid}).encode(),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            n = json.load(r).get("deleted_orders", 0)
+        left = len(get(base, "/api/orders")["orders"])
+        print(f"Cleaned up: removed {n} test orders. {left} orders left on the board.")
+    except Exception as e:  # noqa: BLE001
+        print(f"{YELLOW}Couldn't clean up test orders ({e}). Redeploy, or run python -m scripts.clear_demo_data{END}")
+
+
 def last(r: dict, name: str) -> dict | None:
     hits = [res for n, res in r["results"] if n == name]
     return hits[-1] if hits else None
@@ -113,8 +126,17 @@ def show(r: dict) -> str:
     return f"tools={r['calls'] or '-'} · {t} · bot: {r['said'][:90]!r}"
 
 
-async def main(base: str) -> int:
+async def main(base: str, keep: bool = False) -> int:
     base = base.rstrip("/")
+    sid = "check-" + uuid.uuid4().hex[:8]
+    try:
+        return await run_cases(base, sid)
+    finally:
+        if not keep:
+            clean_up(base, sid)
+
+
+async def run_cases(base: str, sid: str) -> int:
     print(f"\nDemo check against {base}\n")
 
     print("Setup")
@@ -125,7 +147,6 @@ async def main(base: str) -> int:
     mark("PASS" if not h.get("fake") else "FAIL", "Real Gemini (not rehearsal mode)")
     start = len(get(base, "/api/orders")["orders"])
 
-    sid = "check-" + uuid.uuid4().hex[:8]
     phone = Phone(base, sid)
     t = time.monotonic()
     st = await phone.open()
@@ -210,11 +231,11 @@ async def main(base: str) -> int:
     fails = sum(1 for s, _, _ in results if s == "FAIL")
     warns = sum(1 for s, _, _ in results if s == "WARN")
     print(f"\n{GREEN if not fails else RED}{len(results) - fails - warns} passed, {fails} failed, {warns} warnings{END}")
-    print("Test orders were placed. Clear them before the talk:  python -m scripts.clear_demo_data\n")
     return 1 if fails else 0
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("usage: python -m scripts.demo_check https://your-service.a.run.app")
-    sys.exit(asyncio.run(main(sys.argv[1])))
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    if len(args) != 1:
+        sys.exit("usage: python -m scripts.demo_check https://your-service.a.run.app [--keep]")
+    sys.exit(asyncio.run(main(args[0], keep="--keep" in sys.argv)))

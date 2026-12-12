@@ -155,3 +155,13 @@ def test_phone_disconnect_closes_upstream(client):
             break
         time.sleep(0.05)
     assert "refresh" not in m.ACTIVE
+
+
+def test_cleanup_only_removes_test_sessions(client):
+    from tools.store import get_store
+    s = get_store()
+    s.put_order({"id": "o1", "session_id": "check-abc", "ready_at": "2026-12-13T07:00:00+05:30"})
+    s.put_order({"id": "o2", "session_id": "real-user", "ready_at": "2026-12-13T08:00:00+05:30"})
+    assert client.post("/api/cleanup", json={"session_id": "real-user"}).status_code == 403
+    assert client.post("/api/cleanup", json={"session_id": "check-abc"}).json() == {"deleted_orders": 1}
+    assert [o["id"] for o in s.list_orders()] == ["o2"]

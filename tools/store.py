@@ -74,6 +74,18 @@ class MemoryStore:
         self.orders[order["id"]] = order
         self.version += 1
 
+    def delete_session_data(self, session_id: str) -> int:
+        """Remove one session's orders, drafts and handle (used to clean up test runs)."""
+        with self._lock:
+            gone = [k for k, o in self.orders.items() if o.get("session_id") == session_id]
+            for k in gone:
+                del self.orders[k]
+            for k in [k for k, d in self.drafts.items() if d.get("session_id") == session_id]:
+                del self.drafts[k]
+            self.handles.pop(session_id, None)
+            self.version += 1
+            return len(gone)
+
     # idempotency
     def run_once(self, key: str, fn: Callable[[Writer], dict]) -> tuple[dict, bool]:
         """Run fn exactly once per key. Returns (result, created_now)."""
@@ -127,6 +139,16 @@ class FirestoreStore:
     def put_order(self, order):
         self.db.collection("orders").document(order["id"]).set(order)
         self.version += 1
+
+    def delete_session_data(self, session_id):
+        n = 0
+        for name in ("orders", "drafts"):
+            for doc in self.db.collection(name).where("session_id", "==", session_id).stream():
+                doc.reference.delete()
+                n += name == "orders"
+        self.db.collection("sessions").document(session_id).delete()
+        self.version += 1
+        return n
 
     def run_once(self, key, fn):
         fs, db = self._fs, self.db

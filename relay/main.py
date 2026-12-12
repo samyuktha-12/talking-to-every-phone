@@ -83,6 +83,18 @@ async def ws_endpoint(ws: WebSocket):
         log.info("phone gone sid=%s up=%dB down=%dB", sid[:8], bridge.bytes_up, bridge.bytes_down)
 
 
+class CleanupIn(BaseModel):
+    session_id: str
+
+
+@app.post("/api/cleanup")
+def cleanup(body: CleanupIn):
+    """Delete the orders a demo_check run placed. Only test sessions ("check-...") can be cleaned."""
+    if not body.session_id.startswith("check-"):
+        return JSONResponse({"error": "only check-* sessions can be cleaned up"}, status_code=403)
+    return {"deleted_orders": get_store().delete_session_data(body.session_id)}
+
+
 class TurnIn(BaseModel):
     session_id: str
     text: str

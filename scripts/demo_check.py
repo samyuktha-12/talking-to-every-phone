@@ -140,11 +140,20 @@ async def run_cases(base: str, sid: str) -> int:
     print(f"\nDemo check against {base}\n")
 
     print("Setup")
-    h = get(base, "/healthz")
-    mark("PASS" if h.get("api_key_set") else "FAIL", "API key is set on the service")
-    mark("PASS" if h.get("models") == ["gemini-3.8-live"] else "WARN", "Live model pinned", str(h.get("models")))
-    mark("PASS" if h.get("store") == "firestore" else "WARN", "Orders stored in Firestore", h.get("store", ""))
-    mark("PASS" if not h.get("fake") else "FAIL", "Real Gemini (not rehearsal mode)")
+    h = None
+    for path in ("/health", "/healthz"):      # Cloud Run answers /healthz with its own 404
+        try:
+            h = get(base, path)
+            break
+        except Exception:  # noqa: BLE001
+            continue
+    if h is None:
+        mark("WARN", "Health endpoint not reachable", "redeploy to get /health; skipping setup checks")
+    else:
+        mark("PASS" if h.get("api_key_set") else "FAIL", "API key is set on the service")
+        mark("PASS" if h.get("models") == ["gemini-3.8-live"] else "WARN", "Live model pinned", str(h.get("models")))
+        mark("PASS" if h.get("store") == "firestore" else "WARN", "Orders stored in Firestore", h.get("store", ""))
+        mark("PASS" if not h.get("fake") else "FAIL", "Real Gemini (not rehearsal mode)")
     start = len(get(base, "/api/orders")["orders"])
 
     phone = Phone(base, sid)

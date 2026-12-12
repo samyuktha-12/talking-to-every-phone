@@ -41,6 +41,9 @@ connector = make_connector()
 ACTIVE: dict[str, LiveBridge] = {}
 
 
+# Cloud Run's front end reserves paths ending in "z" (it answers /healthz with 404 itself),
+# so /health is the one to use on Cloud Run. /healthz stays for local runs.
+@app.get("/health")
 @app.get("/healthz")
 def healthz():
     return {"ok": True, "model": getattr(connector, "model", LIVE_MODEL), "models": LIVE_MODELS,

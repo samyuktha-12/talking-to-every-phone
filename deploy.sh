@@ -38,7 +38,7 @@ gcloud run deploy "$SERVICE" \
   --min-instances=1 \
   --concurrency=40 \
   --cpu=1 --memory=1Gi \
-  --set-env-vars "STORE=firestore,GOOGLE_CLOUD_PROJECT=$PROJECT_ID,GEMINI_LIVE_MODEL=$MODEL" \
+  --set-env-vars "STORE=firestore,GOOGLE_CLOUD_PROJECT=$PROJECT_ID,GEMINI_LIVE_MODEL=$MODEL,GEMINI_LIVE_MODELS=$MODEL,GEMINI_API_VERSIONS=${GEMINI_API_VERSIONS:-v1alpha}" \
   --set-secrets "GEMINI_API_KEY=gemini-api-key:latest"
 
 echo

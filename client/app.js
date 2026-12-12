@@ -170,10 +170,23 @@ async function start() {
 
   playCtx = new AudioContext({ sampleRate: 24000 });
   await playCtx.resume();
+  if (codec === 'opus' && !(await opusWorks())) {          // e.g. Safari: AudioEncoder exists, Opus may not
+    codec = 'pcm';
+    $('codec').value = 'pcm';
+    log('Opus not supported in this browser; sending raw PCM', 'warn');
+  }
   setupCodec();
   started = true;
   $('mic').classList.add('on');
   connect();
+}
+
+async function opusWorks() {
+  try {
+    const e = await AudioEncoder.isConfigSupported({ codec: 'opus', sampleRate: 16000, numberOfChannels: 1, bitrate: 20000 });
+    const d = await AudioDecoder.isConfigSupported({ codec: 'opus', sampleRate: 24000, numberOfChannels: 1 });
+    return !!(e.supported && d.supported);
+  } catch { return false; }
 }
 
 function setupCodec() {

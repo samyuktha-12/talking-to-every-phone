@@ -53,8 +53,9 @@ def explain_error(e: Exception) -> tuple[str, bool]:
     if ("not found" in low or "not supported" in low or "unknown model" in low or "is not available" in low
             or "http 404" in low or " 404" in low):
         return "Gemini doesn't know this model on this API version (HTTP 404).", True
-    if "quota" in low or "429" in low or "resource_exhausted" in low or "rate" in low:
-        return "Quota or rate limit hit. Wait a minute or enable billing on the key's project.", False
+    if "quota" in low or "429" in low or "resource_exhausted" in low or "rate limit" in low or "rate_limit" in low:
+        return (f"Quota or rate limit hit ({raw[:120]}). Close other tabs running the demo; "
+                "each tab holds its own Gemini session."), False
     if "getaddrinfo" in low or "name resolution" in low or "connection refused" in low or "timed out" in low or "ssl" in low:
         return f"Can't reach Gemini from this network ({raw[:120]}).", False
     return raw[:220], False

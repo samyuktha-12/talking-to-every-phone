@@ -41,12 +41,17 @@ def explain_error(e: Exception) -> tuple[str, bool]:
     """Turn a Live API failure into one human sentence. Returns (message, model_problem)."""
     raw = f"{type(e).__name__}: {e}"
     low = raw.lower()
+    if "already connected" in low:
+        return "Gemini still had this session's previous connection open. Reopening it.", False
+    if "prepayment credits" in low or "credits are depleted" in low or "billing" in low:
+        return "The key's project has no Gemini credits left. Top up in AI Studio or use a free-tier key.", False
     if "missing key" in low or "no api key" in low:
         return "GEMINI_API_KEY is not set in the terminal that runs the relay.", False
     if "api key" in low or "api_key" in low or "permission" in low or "unauthenticated" in low or "401" in low or "403" in low:
         return "API key rejected. Check GEMINI_API_KEY (aistudio.google.com/apikey).", False
+    # Gemini also closes with 1008 for other policy errors, so 1008 alone is not "model not found".
     if ("not found" in low or "not supported" in low or "unknown model" in low or "is not available" in low
-            or "1008" in low or "http 404" in low or " 404" in low):
+            or "http 404" in low or " 404" in low):
         return "Gemini doesn't know this model on this API version (HTTP 404).", True
     if "quota" in low or "429" in low or "resource_exhausted" in low or "rate" in low:
         return "Quota or rate limit hit. Wait a minute or enable billing on the key's project.", False
@@ -62,6 +67,11 @@ MAX_BUFFER_FRAMES = 1500                                       # 30 s of 20 ms f
 
 class GoAwayReconnect(Exception):
     pass
+
+
+def is_session_conflict(e: Exception) -> bool:
+    """Gemini allows one client per Live session: resuming a handle that is still open fails with 1008."""
+    return "already connected" in str(e).lower()
 
 
 LANGS = [c.strip() for c in os.environ.get("TRANSCRIBE_LANGS", "ta-IN,en-IN").split(",") if c.strip()]
@@ -157,6 +167,9 @@ class LiveBridge:
         self.bytes_up = 0
         self.bytes_down = 0
         self._send_lock = asyncio.Lock()
+        self._reader: asyncio.Task | None = None
+        self._live: asyncio.Task | None = None
+        self._done = asyncio.Event()
 
     # -------------------------------------------------------- phone side
     async def send_json(self, obj: dict) -> None:
@@ -222,54 +235,94 @@ class LiveBridge:
 
     # -------------------------------------------------------- live side
     async def run(self) -> None:
-        reader = asyncio.create_task(self.phone_reader())
-        failures = 0
+        """Run until the phone goes away, then close the Gemini session too.
+
+        The Live loop spends most of its time waiting inside session.receive(), so it
+        would never notice the phone leaving. Cancelling it exits the
+        `async with connect(...)` block, which closes the upstream connection. Without
+        this, a refresh resumes a handle that Gemini still holds open, and Gemini
+        rejects it with 1008 "already connected" forever.
+        """
+        self._reader = asyncio.create_task(self.phone_reader())
+        self._live = asyncio.create_task(self._live_loop())
         try:
-            while not self.closed:
-                try:
-                    await self._one_connection()
-                    failures = 0
-                except GoAwayReconnect:
-                    failures = 0
-                    await self.log("GoAway received -> reconnecting with saved handle")
-                    await self.send_json({"type": "event", "kind": "goaway"})
-                except asyncio.CancelledError:
-                    raise
-                except Exception as e:  # noqa: BLE001
-                    if self.closed:
-                        break
-                    failures += 1
-                    reason, model_problem = explain_error(e)
-                    log.warning("Live connection failed: %r", e)
-                    await self.log(f"Live connection error ({type(e).__name__}: {e}); retry {failures}")
-                    global _hints_ok
-                    low = str(e).lower()
-                    if _hints_ok and ("language_codes" in low or "custom_vocabulary" in low or "unknown name" in low
-                                      or "invalid argument" in low or "1007" in low and "transcription" in low):
-                        _hints_ok = False             # server didn't accept transcription hints: run without them
-                        await self.log("transcription hints not accepted; continuing without them")
-                        failures = 0
-                        continue
-                    switching = False
-                    if model_problem and hasattr(self.connector, "next_model"):
-                        nxt = self.connector.next_model()
-                        if nxt:
-                            await self.log(f"switching Live model to {nxt}")
-                            failures = 0
-                            switching = True
-                    if switching:                 # quietly try the next model; no error on screen yet
-                        continue
-                    await self.send_json({"type": "status", "state": "live_reconnecting", "failures": failures,
-                                          "error": reason})
-                    if failures >= 3:
-                        await self.send_json({"type": "status", "state": "live_failed",
-                                              "hint": "step down to fallback"})
-                    await asyncio.sleep(min(0.5 * 2 ** failures, 8))
-                if reader.done():
-                    break
+            await asyncio.wait({self._reader, self._live}, return_when=asyncio.FIRST_COMPLETED)
         finally:
             self.closed = True
-            reader.cancel()
+            for t in (self._reader, self._live):
+                t.cancel()
+            await asyncio.gather(self._reader, self._live, return_exceptions=True)
+            self.session = None
+            self._done.set()
+
+    async def stop(self) -> None:
+        """Called when the same session id connects again: shut this bridge (and its upstream) first."""
+        self.closed = True
+        for t in (self._reader, self._live):
+            if t:
+                t.cancel()
+        if self._reader is not None:
+            try:
+                await asyncio.wait_for(self._done.wait(), 5)
+            except asyncio.TimeoutError:
+                log.warning("[%s] old bridge did not stop within 5 s", self.sid[:8])
+        try:
+            await self.ws.close(code=4000)
+        except Exception:  # noqa: BLE001 - usually already gone
+            pass
+
+    async def _live_loop(self) -> None:
+        failures = 0
+        conflicts = 0
+        while not self.closed:
+            try:
+                await self._one_connection()
+                failures = conflicts = 0
+            except GoAwayReconnect:
+                failures = 0
+                await self.log("GoAway received -> reconnecting with saved handle")
+                await self.send_json({"type": "event", "kind": "goaway"})
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                if self.closed:
+                    break
+                if is_session_conflict(e):
+                    # The previous upstream for this handle is still open (it may be closing right now).
+                    # Retry once with the handle, then drop it and start fresh: retrying forever never works.
+                    conflicts += 1
+                    if conflicts == 1:
+                        await self.log("Gemini says this session is still connected; retrying in 1 s")
+                        await asyncio.sleep(1)
+                    else:
+                        await asyncio.to_thread(self.store.save_handle, self.sid, None)
+                        await self.log("session still held by an old connection; starting a fresh Live session")
+                        await self.send_json({"type": "event", "kind": "fresh_session"})
+                    continue
+                failures += 1
+                reason, model_problem = explain_error(e)
+                log.warning("Live connection failed: %r", e)
+                await self.log(f"Live connection error ({type(e).__name__}: {e}); retry {failures}")
+                global _hints_ok
+                low = str(e).lower()
+                if _hints_ok and ("language_codes" in low or "custom_vocabulary" in low or "unknown name" in low
+                                  or "invalid argument" in low or "1007" in low and "transcription" in low):
+                    _hints_ok = False             # server didn't accept transcription hints: run without them
+                    await self.log("transcription hints not accepted; continuing without them")
+                    failures = 0
+                    continue
+                if model_problem and hasattr(self.connector, "next_model"):
+                    nxt = self.connector.next_model()
+                    if nxt:                       # quietly try the next model; no error on screen yet
+                        await self.log(f"switching Live model to {nxt}")
+                        failures = 0
+                        continue
+                await self.send_json({"type": "status", "state": "live_reconnecting", "failures": failures,
+                                      "error": reason})
+                if failures >= 3:
+                    await self.send_json({"type": "status", "state": "live_failed",
+                                          "hint": "step down to fallback"})
+                await asyncio.sleep(min(0.5 * 2 ** failures, 8))
 
     async def _one_connection(self) -> None:
         handle = await asyncio.to_thread(self.store.get_handle, self.sid)

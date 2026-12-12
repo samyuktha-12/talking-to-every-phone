@@ -133,3 +133,25 @@ def test_connector_walks_candidates():
     while c.next_model():
         seen.append(c.candidate)
     assert seen == LIVE_CANDIDATES and len(seen) >= 4
+
+
+def test_session_conflict_is_not_a_model_problem():
+    from relay.live import explain_error, is_session_conflict
+    e = Exception("1008 None. BidiGenerateContent session is already connected to an existing client")
+    assert is_session_conflict(e)
+    assert explain_error(e)[1] is False
+
+
+def test_phone_disconnect_closes_upstream(client):
+    """A refresh must close the old Gemini session, or resuming its handle fails with 1008."""
+    import relay.main as m
+    with client.websocket_connect("/ws") as ws:
+        ws.send_text(json.dumps({"type": "hello", "session_id": "refresh", "codec": "pcm"}))
+        json.loads(ws.receive_text())
+        read_until(ws, lambda e: e["type"] == "status")
+    import time
+    for _ in range(50):
+        if "refresh" not in m.ACTIVE:
+            break
+        time.sleep(0.05)
+    assert "refresh" not in m.ACTIVE

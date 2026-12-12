@@ -37,6 +37,8 @@ CLIENT = ROOT / "client"
 
 app = FastAPI(title="Talking to Every Phone")
 connector = make_connector()
+# One bridge (and so one upstream Gemini session) per session id on this instance.
+ACTIVE: dict[str, LiveBridge] = {}
 
 
 @app.get("/healthz")
@@ -65,12 +67,19 @@ async def ws_endpoint(ws: WebSocket):
     sid = str(hello.get("session_id") or uuid.uuid4())
     codec = "opus" if hello.get("codec") == "opus" else "pcm"
     log.info("phone connected sid=%s codec=%s", sid[:8], codec)
+    old = ACTIVE.get(sid)
+    if old is not None:                       # refresh or reconnect: close the old upstream BEFORE resuming
+        log.info("closing previous bridge for sid=%s", sid[:8])
+        await old.stop()
     bridge = LiveBridge(ws, sid, codec, connector)
+    ACTIVE[sid] = bridge
     await bridge.send_json({"type": "hello_ack", "session_id": sid, "codec": codec,
                             "model": getattr(connector, "model", LIVE_MODEL)})
     try:
         await bridge.run()
     finally:
+        if ACTIVE.get(sid) is bridge:
+            ACTIVE.pop(sid, None)
         log.info("phone gone sid=%s up=%dB down=%dB", sid[:8], bridge.bytes_up, bridge.bytes_down)
 
 

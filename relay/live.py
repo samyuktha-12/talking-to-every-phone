@@ -214,6 +214,10 @@ class LiveBridge:
                     ctl = json.loads(msg["text"])
                     if ctl.get("type") == "ping":
                         await self.send_json({"type": "pong", "t": ctl.get("t")})
+                    elif ctl.get("type") == "text" and ctl.get("text"):
+                        # Typed turn into the same Live session (used by scripts/demo_check.py).
+                        if self.session is not None:
+                            await self.session.send_realtime_input(text=str(ctl["text"])[:2000])
         finally:
             self.closed = True
 
@@ -467,7 +471,10 @@ class FakeSession:
         self.t0 = time.time()
         self.tool_done = asyncio.Event()
 
-    async def send_realtime_input(self, *, audio):
+    async def send_realtime_input(self, *, audio=None, text=None):
+        if text is not None:                      # a typed turn: answer it like a spoken one
+            asyncio.create_task(self.reply())
+            return
         a = self.np.frombuffer(audio.data, dtype="<i2").astype(float)
         rms = float(self.np.sqrt((a ** 2).mean())) if len(a) else 0.0
         ms = len(a) / 16

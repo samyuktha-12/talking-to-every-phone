@@ -170,6 +170,7 @@ class LiveBridge:
         self._reader: asyncio.Task | None = None
         self._live: asyncio.Task | None = None
         self._done = asyncio.Event()
+        self._used_handle = False
 
     # -------------------------------------------------------- phone side
     async def send_json(self, obj: dict) -> None:
@@ -274,6 +275,7 @@ class LiveBridge:
     async def _live_loop(self) -> None:
         failures = 0
         conflicts = 0
+        dropped_handle = False
         while not self.closed:
             try:
                 await self._one_connection()
@@ -299,8 +301,16 @@ class LiveBridge:
                         await self.log("session still held by an old connection; starting a fresh Live session")
                         await self.send_json({"type": "event", "kind": "fresh_session"})
                     continue
-                failures += 1
                 reason, model_problem = explain_error(e)
+                if self._used_handle and not dropped_handle and "key" not in reason.lower() and "credits" not in reason.lower():
+                    # A stale or invalid resumption handle can fail with 'not found' / 1008 too.
+                    # Don't blame the model: forget the handle once and open a fresh session.
+                    dropped_handle = True
+                    await asyncio.to_thread(self.store.save_handle, self.sid, None)
+                    await self.log(f"resume failed ({type(e).__name__}: {str(e)[:120]}); starting a fresh Live session")
+                    await self.send_json({"type": "event", "kind": "fresh_session"})
+                    continue
+                failures += 1
                 log.warning("Live connection failed: %r", e)
                 await self.log(f"Live connection error ({type(e).__name__}: {e}); retry {failures}")
                 global _hints_ok
@@ -326,6 +336,7 @@ class LiveBridge:
 
     async def _one_connection(self) -> None:
         handle = await asyncio.to_thread(self.store.get_handle, self.sid)
+        self._used_handle = bool(handle)
         async with self.connector.connect(build_config(handle)) as session:
             self.session = session
             await self.send_json({"type": "status", "state": "live", "resumed": bool(handle)})

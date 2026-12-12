@@ -230,13 +230,20 @@ function sendAudio(buf) {
 }
 
 // ================================================================== socket
+let reconnectTimer = null;
 function connect() {
   if (simOffline || fallbackMode) return;
+  clearTimeout(reconnectTimer); reconnectTimer = null;
+  // Only one socket at a time. A second socket with the same session makes the relay
+  // replace the first, whose close would schedule yet another reconnect: a ping-pong loop.
+  if (ws && ws.readyState <= 1) { ws.onclose = null; ws.onmessage = null; ws.close(); }
   const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws';
-  ws = new WebSocket(url);
-  ws.binaryType = 'arraybuffer';
-  ws.onopen = () => {
-    ws.send(JSON.stringify({ type: 'hello', session_id: sessionId, codec }));
+  const sock = new WebSocket(url);
+  ws = sock;
+  sock.binaryType = 'arraybuffer';
+  sock.onopen = () => {
+    if (sock !== ws) return;
+    sock.send(JSON.stringify({ type: 'hello', session_id: sessionId, codec }));
     const n = pending.length;
     failures = 0;
     $('fallbackBanner').classList.add('hidden');
@@ -248,8 +255,10 @@ function connect() {
       log(`reconnected; sending ${(n * 0.02).toFixed(1)} s of buffered audio`, 'warn');
     }
   };
-  ws.onmessage = ev => (typeof ev.data === 'string' ? onEvent(JSON.parse(ev.data)) : onAudio(ev.data));
-  ws.onclose = () => {
+  sock.onmessage = ev => { if (sock === ws) (typeof ev.data === 'string' ? onEvent(JSON.parse(ev.data)) : onAudio(ev.data)); };
+  sock.onclose = ev => {
+    if (sock !== ws) return;               // an old socket we already replaced
+    if (ev.code === 4000) return;          // the relay replaced this connection with a newer one
     if (!started || fallbackMode) return;
     if (simOffline) return;
     failures++;
@@ -260,7 +269,7 @@ function connect() {
       $('fallbackBanner').classList.remove('hidden');
       if (failures === 3) moment({ color: 'red', tag: 'Fallback', title: 'Live voice keeps failing', detail: 'Offering the next rung: text and one tap.' });
     }
-    setTimeout(connect, Math.min(500 * 2 ** failures, 8000));
+    reconnectTimer = setTimeout(connect, Math.min(500 * 2 ** failures, 8000));
   };
 }
 
@@ -387,20 +396,22 @@ $('export').onclick = () => {
 };
 
 // ================================================================== failure drills
+let dropTimer = null;
 $('drop').onclick = () => {
-  if (!started) return;
+  if (!started || simOffline) return;
   simOffline = true; updateSignal();
   if (ws) ws.close();
   setStatus('offline', 'Offline');
   moment({ color: 'red', tag: 'Network', title: 'Network dropped', detail: 'Still recording on the phone. Nothing she says is lost.' });
   sys('No network · still recording', 'bad');
   log('network dropped (simulated) for 5 s; mic keeps recording', 'warn');
-  setTimeout(() => { simOffline = false; updateSignal(); connect(); }, 5000);
+  clearTimeout(reconnectTimer);
+  dropTimer = setTimeout(() => { simOffline = false; updateSignal(); connect(); }, 5000);
 };
 window.addEventListener('offline', () => { updateSignal(); setStatus('offline', 'Offline'); moment({ color: 'red', tag: 'Network', title: 'Network dropped', detail: 'Still recording on the phone.' }); });
 window.addEventListener('online', () => {
   updateSignal(); log('browser back online');
-  if (started && !fallbackMode && (!ws || ws.readyState > 1)) connect();
+  if (started && !fallbackMode && !simOffline && (!ws || ws.readyState > 1)) connect();
   drainQueue();
 });
 
